@@ -10,26 +10,32 @@ key_helper="doppler secrets get $key_secret -p personal -c dev --plain --scope $
 say() { printf '%s: %s\n' "$name" "$*" >&2; }
 die() { exit_status=$1; shift; say "$@"; exit "$exit_status"; }
 
-caller_base_url="${ANTHROPIC_BASE_URL:-}"
-caller_auth_token="${ANTHROPIC_AUTH_TOKEN:-}"
 caller_api_key="${ANTHROPIC_API_KEY:-}"
+caller_auth_token="${ANTHROPIC_AUTH_TOKEN:-}"
 env_file="${CLAUDE_LLM_ENV_FILE:-$HOME/.config/claude-llm/$name.env}"
 if [ -f "$env_file" ]; then
+  _caller_vars=$(awk 'BEGIN { for (k in ENVIRON) if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && k != "PWD" && k != "OLDPWD" && k != "SHLVL" && k != "_" && k != "IFS" && k != "LINENO" && k != "OPTIND" && k != "PPID") print k }')
+  _saved_count=0
+  for _k in $_caller_vars; do
+    eval "_saved_${_saved_count}=\${$_k}"
+    eval "_saved_name_${_saved_count}=\$_k"
+    _saved_count=$((_saved_count + 1))
+  done
   set -a
   . "$env_file"
   set +a
-  [ -z "$caller_base_url" ] || ANTHROPIC_BASE_URL=$caller_base_url
-  if [ -n "$caller_api_key" ] || [ -n "$caller_auth_token" ]; then
-    if [ -n "$caller_api_key" ]; then
-      ANTHROPIC_API_KEY=$caller_api_key
-    else
-      unset ANTHROPIC_API_KEY
-    fi
-    if [ -n "$caller_auth_token" ]; then
-      ANTHROPIC_AUTH_TOKEN=$caller_auth_token
-    else
-      unset ANTHROPIC_AUTH_TOKEN
-    fi
+  _i=0
+  while [ "$_i" -lt "$_saved_count" ]; do
+    eval "_k=\$_saved_name_${_i}; _val=\$_saved_${_i}"
+    export "$_k=$_val"
+    eval "unset _saved_${_i} _saved_name_${_i}"
+    _i=$((_i + 1))
+  done
+  unset _caller_vars _saved_count _k _val _i
+  if [ -n "$caller_api_key" ] && [ -z "$caller_auth_token" ]; then
+    unset ANTHROPIC_AUTH_TOKEN
+  elif [ -n "$caller_auth_token" ] && [ -z "$caller_api_key" ]; then
+    unset ANTHROPIC_API_KEY
   fi
 fi
 
