@@ -27,11 +27,11 @@ The default model is `deepseek/deepseek-v4.1-flash` through the development Squi
 - rebuilds that directory's private `settings.json` each launch from the shared settings minus `model` and `effortLevel`, so an in-session `/model` or `/effort` pick persists there and is reused on the next launch, and never edits the shared `~/.claude/settings.json`; and
 - prints the authoritative gateway session cost, request count, token totals, and cache-read portion on exit, including Ctrl-C exits.
 
-Credentials are resolved in this order:
+Credentials and gateway URL are resolved in this order:
 
-1. `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` already in the environment;
+1. `ANTHROPIC_AUTH_TOKEN` / `ANTHROPIC_API_KEY` and `ANTHROPIC_BASE_URL` already in the environment;
 2. `~/.config/claude-llm/claude-any-llm.env` (or `CLAUDE_LLM_ENV_FILE`);
-3. `LLM_GATEWAY_DEV_API_KEY` from Doppler `personal/dev`.
+3. `LLM_GATEWAY_DEV_API_KEY` and `LLM_GATEWAY_DEV_URL` from Doppler `personal/dev`.
 
 Examples:
 

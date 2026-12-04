@@ -2,7 +2,6 @@
 # Launch Claude Code against the development gateway's opt-in compatibility catalog.
 
 name=$(basename "$0")
-base_url="${ANTHROPIC_BASE_URL:-https://dev.api.llm-gateway.iocloudhost.net}"
 default_model=deepseek/deepseek-v4.1-flash
 requested_model="${ANTHROPIC_MODEL:-}"
 requested_from_state=false
@@ -10,6 +9,43 @@ key_secret=LLM_GATEWAY_DEV_API_KEY
 key_helper="doppler secrets get $key_secret -p personal -c dev --plain --scope $HOME"
 say() { printf '%s: %s\n' "$name" "$*" >&2; }
 die() { exit_status=$1; shift; say "$@"; exit "$exit_status"; }
+
+caller_base_url="${ANTHROPIC_BASE_URL:-}"
+caller_auth_token="${ANTHROPIC_AUTH_TOKEN:-}"
+caller_api_key="${ANTHROPIC_API_KEY:-}"
+env_file="${CLAUDE_LLM_ENV_FILE:-$HOME/.config/claude-llm/$name.env}"
+if [ -f "$env_file" ]; then
+  set -a
+  . "$env_file"
+  set +a
+  [ -z "$caller_base_url" ] || ANTHROPIC_BASE_URL=$caller_base_url
+  if [ -n "$caller_api_key" ] || [ -n "$caller_auth_token" ]; then
+    if [ -n "$caller_api_key" ]; then
+      ANTHROPIC_API_KEY=$caller_api_key
+    else
+      unset ANTHROPIC_API_KEY
+    fi
+    if [ -n "$caller_auth_token" ]; then
+      ANTHROPIC_AUTH_TOKEN=$caller_auth_token
+    else
+      unset ANTHROPIC_AUTH_TOKEN
+    fi
+  fi
+fi
+
+base_url="${ANTHROPIC_BASE_URL:-}"
+if [ -z "$base_url" ] && command -v doppler >/dev/null 2>&1; then
+  base_url=$(doppler secrets get LLM_GATEWAY_DEV_URL -p personal -c dev --plain --scope "$HOME" 2>/dev/null) || base_url=
+fi
+case "$base_url" in
+  http://* | https://*) ;;
+  '')
+    die 64 "no gateway URL configured. Export ANTHROPIC_BASE_URL, create $env_file, or provide LLM_GATEWAY_DEV_URL in Doppler personal/dev."
+    ;;
+  *)
+    die 64 "gateway URL must start with http:// or https://"
+    ;;
+esac
 
 # Claude Code persists /model and /effort picks into its config dir's settings.json,
 # so a launcher session runs in its own config dir: those picks stay launcher-private
@@ -228,16 +264,9 @@ unset CLAUDE_CODE_SUBAGENT_EFFORT CLAUDE_CODE_SUBAGENT_MODEL_FORCE
 classifier_model="${CLAUDE_LLM_CLASSIFIER_MODEL:-z-ai/glm-5.3-flash}"
 
 # Credentials are selective: existing Anthropic credentials, an optional
-# launcher env file, or exactly one Doppler personal/dev secret, which Claude Code
-# reads itself through apiKeyHelper (sent as both x-api-key and Bearer) so the key
-# never enters its environment.
-env_file="${CLAUDE_LLM_ENV_FILE:-$HOME/.config/claude-llm/$name.env}"
-if [ -z "${ANTHROPIC_AUTH_TOKEN:-}" ] && [ -z "${ANTHROPIC_API_KEY:-}" ] &&
-  [ -f "$env_file" ]; then
-  set -a
-  . "$env_file"
-  set +a
-fi
+# launcher env file (loaded above), or exactly one Doppler personal/dev secret,
+# which Claude Code reads itself through apiKeyHelper (sent as both x-api-key and
+# Bearer) so the key never enters its environment.
 for reserved_header in authorization x-api-key x-lgw-cache-key x-lgw-claude-code-catalog; do
   printf '%s\n' "${ANTHROPIC_CUSTOM_HEADERS:-}" |
     grep -qi "^[[:space:]]*$reserved_header[[:space:]]*:" &&
