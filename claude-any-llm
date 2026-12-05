@@ -26,12 +26,11 @@ if [ -f "$env_file" ]; then
   set +a
   _i=0
   while [ "$_i" -lt "$_saved_count" ]; do
-    eval "_k=\$_saved_name_${_i}; _val=\$_saved_${_i}"
-    export "$_k=$_val"
+    eval "export \"\$_saved_name_${_i}=\$_saved_${_i}\""
     eval "unset _saved_${_i} _saved_name_${_i}"
     _i=$((_i + 1))
   done
-  unset _caller_vars _saved_count _k _val _i
+  unset _caller_vars _saved_count _k _i
   if [ -n "$caller_api_key" ] && [ -z "$caller_auth_token" ]; then
     unset ANTHROPIC_AUTH_TOKEN
   elif [ -n "$caller_auth_token" ] && [ -z "$caller_api_key" ]; then
