@@ -23,7 +23,7 @@ caller_api_key="${ANTHROPIC_API_KEY:-}"
 caller_auth_token="${ANTHROPIC_AUTH_TOKEN:-}"
 env_file="${CLAUDE_LLM_ENV_FILE:-$HOME/.config/claude-llm/$name.env}"
 if [ -f "$env_file" ]; then
-  _caller_vars=$(awk 'BEGIN { for (k in ENVIRON) if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && k != "PWD" && k != "OLDPWD" && k != "SHLVL" && k != "_" && k != "IFS" && k != "LINENO" && k != "OPTIND" && k != "PPID" && k != "UID" && k != "EUID" && k != "SHELLOPTS" && k != "BASHOPTS" && k != "RANDOM" && k != "SECONDS" && k !~ /^(BASH|ZSH)_/ && k !~ /^(PIPESTATUS|FUNCNAME)$/) print k }')
+  _caller_vars=$(awk 'BEGIN { for (k in ENVIRON) if (ENVIRON[k] != "" && k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && k != "PWD" && k != "OLDPWD" && k != "SHLVL" && k != "_" && k != "IFS" && k != "LINENO" && k != "OPTIND" && k != "PPID" && k != "UID" && k != "EUID" && k != "SHELLOPTS" && k != "BASHOPTS" && k != "RANDOM" && k != "SECONDS" && k !~ /^(BASH|ZSH)_/ && k !~ /^(PIPESTATUS|FUNCNAME)$/) print k }')
   _saved_count=0
   for _k in $_caller_vars; do
     eval "_saved_${_saved_count}=\${$_k}"
@@ -556,8 +556,26 @@ settings=$(jq -cn \
     }
   } + (if $key_helper == "" then {} else {apiKeyHelper: $key_helper} end)')
 
-# Merge caller inline --settings over launcher settings (concatenating hooks.* arrays);
-# reject a trailing bare --settings with no value before launching.
+# Merge caller --settings (inline JSON or readable JSON file) over launcher settings
+# (concatenating hooks.* arrays); reject a trailing bare --settings before launch.
+_merge_settings_json() {
+  jq -c --argjson base "$settings" '
+    if type != "object" then error("not an object")
+    else
+      . as $ovr | ($base * .) as $m
+      | if ($base.hooks | type) != "object" then $m
+        elif ($ovr.hooks | type) != "object" then $m + {hooks: $base.hooks}
+        else
+          $m + {hooks: (
+            ($base.hooks * $ovr.hooks)
+            + reduce (($base.hooks | keys_unsorted)[] | select(($base.hooks[.] | type) == "array")) as $hk
+                ({}; . + {($hk): (if ($ovr.hooks[$hk] | type) == "array" then ($base.hooks[$hk] + $ovr.hooks[$hk]) else $base.hooks[$hk] end)})
+          )}
+        end
+    end
+  '
+}
+
 merge_caller_settings() {
   _inline=$1
   while :; do
@@ -565,25 +583,20 @@ merge_caller_settings() {
   done
   case "$_inline" in
     \{*)
-      if _merged=$(printf '%s' "$1" | jq -c --argjson base "$settings" '
-        if type != "object" then error("not an object")
-        else
-          . as $ovr | ($base * .) as $m
-          | if (($base.hooks | type) == "object") and (($ovr.hooks | type) == "object") then
-              $m + {hooks: (($base.hooks * $ovr.hooks)
-                + reduce (($ovr.hooks | keys_unsorted)[] | select(($base.hooks[.] | type) == "array" and ($ovr.hooks[.] | type) == "array")) as $hk
-                    ({}; . + {($hk): ($base.hooks[$hk] + $ovr.hooks[$hk])}))}
-            else $m end
-        end
-      ' 2>/dev/null); then
+      if _merged=$(printf '%s' "$1" | _merge_settings_json 2>/dev/null); then
         printf '%s' "$_merged"
       else
         say "could not merge caller --settings; passing caller settings alone"
         printf '%s' "$1"
       fi ;;
     *)
-      say "--settings '$1' is not inline JSON, so session runs without launcher settings"
-      printf '%s' "$1" ;;
+      if [ -f "$1" ] && [ -r "$1" ] &&
+        _merged=$(_merge_settings_json <"$1" 2>/dev/null); then
+        printf '%s' "$_merged"
+      else
+        say "--settings '$1' could not be merged as JSON, so session runs without launcher settings"
+        printf '%s' "$1"
+      fi ;;
   esac
 }
 
