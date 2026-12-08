@@ -6,7 +6,16 @@ default_model=deepseek/deepseek-v4.1-flash
 requested_model="${ANTHROPIC_MODEL:-}"
 requested_from_state=false
 key_secret=LLM_GATEWAY_DEV_API_KEY
-key_helper="doppler secrets get $key_secret -p personal -c dev --plain --scope $HOME"
+case "$HOME" in
+  '' | *[!A-Za-z0-9_./:-]*)
+    _quoted_home=$(printf '%sx' "$HOME" | LC_ALL=C sed "s/'/'\\\\''/g")
+    key_helper="doppler secrets get $key_secret -p personal -c dev --plain --scope '${_quoted_home%x}'"
+    unset _quoted_home
+    ;;
+  *)
+    key_helper="doppler secrets get $key_secret -p personal -c dev --plain --scope $HOME"
+    ;;
+esac
 say() { printf '%s: %s\n' "$name" "$*" >&2; }
 die() { exit_status=$1; shift; say "$@"; exit "$exit_status"; }
 
@@ -14,7 +23,7 @@ caller_api_key="${ANTHROPIC_API_KEY:-}"
 caller_auth_token="${ANTHROPIC_AUTH_TOKEN:-}"
 env_file="${CLAUDE_LLM_ENV_FILE:-$HOME/.config/claude-llm/$name.env}"
 if [ -f "$env_file" ]; then
-  _caller_vars=$(awk 'BEGIN { for (k in ENVIRON) if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && k != "PWD" && k != "OLDPWD" && k != "SHLVL" && k != "_" && k != "IFS" && k != "LINENO" && k != "OPTIND" && k != "PPID") print k }')
+  _caller_vars=$(awk 'BEGIN { for (k in ENVIRON) if (k ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && k != "PWD" && k != "OLDPWD" && k != "SHLVL" && k != "_" && k != "IFS" && k != "LINENO" && k != "OPTIND" && k != "PPID" && k != "UID" && k != "EUID" && k != "SHELLOPTS" && k != "BASHOPTS" && k != "RANDOM" && k != "SECONDS" && k !~ /^(BASH|ZSH)_/ && k !~ /^(PIPESTATUS|FUNCNAME)$/) print k }')
   _saved_count=0
   for _k in $_caller_vars; do
     eval "_saved_${_saved_count}=\${$_k}"
@@ -24,13 +33,16 @@ if [ -f "$env_file" ]; then
   set -a
   . "$env_file"
   set +a
-  _i=0
+  _i=0 _restore_name="" _restore_val=""
   while [ "$_i" -lt "$_saved_count" ]; do
-    eval "export \"\$_saved_name_${_i}=\$_saved_${_i}\""
+    eval "_restore_name=\$_saved_name_${_i}; _restore_val=\$_saved_${_i}"
+    if (eval "$_restore_name=\$_restore_val") 2>/dev/null; then
+      eval "export \"\$_restore_name=\$_restore_val\""
+    fi
     eval "unset _saved_${_i} _saved_name_${_i}"
     _i=$((_i + 1))
   done
-  unset _caller_vars _saved_count _k _i
+  unset _caller_vars _saved_count _k _i _restore_name _restore_val
   if [ -n "$caller_api_key" ] && [ -z "$caller_auth_token" ]; then
     unset ANTHROPIC_AUTH_TOKEN
   elif [ -n "$caller_auth_token" ] && [ -z "$caller_api_key" ]; then
@@ -254,9 +266,14 @@ export API_TIMEOUT_MS API_FORCE_IDLE_TIMEOUT CLAUDE_STREAM_IDLE_TIMEOUT_MS \
 unset ANTHROPIC_DEFAULT_MODEL ANTHROPIC_DEFAULT_FABLE_MODEL
 unset ANTHROPIC_DEFAULT_HAIKU_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL
 unset ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_SMALL_FAST_MODEL
+unset ANTHROPIC_DEFAULT_OPUS_MODEL_NAME ANTHROPIC_DEFAULT_SONNET_MODEL_NAME
+unset ANTHROPIC_DEFAULT_HAIKU_MODEL_NAME ANTHROPIC_DEFAULT_FABLE_MODEL_NAME
 unset CLAUDE_CODE_AUTO_MODE_MODEL CLAUDE_CODE_EFFORT_LEVEL
-# A parent launcher session also exports these sub-agent effort and model pins.
-unset CLAUDE_CODE_SUBAGENT_EFFORT CLAUDE_CODE_SUBAGENT_MODEL_FORCE
+unset CLAUDE_CODE_SUBAGENT_EFFORT CLAUDE_CODE_SUBAGENT_MODEL CLAUDE_CODE_SUBAGENT_MODEL_FORCE
+unset CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL CLAUDE_CODE_RETRY_WATCHDOG CLAUDE_CODE_RETRY_WATCHDOG_MAX_WAIT_MS
+unset CLAUDE_LAUNCHER_NAME CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST CLAUDE_CODE_EXTRA_BODY
+unset CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY CLAUDE_CODE_USE_MANTLE CLAUDE_CODE_USE_ANTHROPIC_AWS
+unset ANTHROPIC_UNIX_SOCKET CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR CLAUDE_CODE_OAUTH_TOKEN
 # Auto-mode permission judge: z-ai/glm-5.3-flash (OpenRouter, Anthropic-protocol)
 # honors the judge's cache_control:ephemeral system block, so repeat judge calls
 # read the ~30k-token prefix from cache ($0.015/M vs $0.075/M input). It is pinned
@@ -268,13 +285,30 @@ unset CLAUDE_CODE_SUBAGENT_EFFORT CLAUDE_CODE_SUBAGENT_MODEL_FORCE
 # errors mid-session is not swapped for the main model on its own.
 classifier_model="${CLAUDE_LLM_CLASSIFIER_MODEL:-z-ai/glm-5.3-flash}"
 
+# Strip parent-session OpenCodex keys, launcher cache keys, and (when nested inside another
+# Claude Code session) parent launcher headers before rejecting direct caller reserved headers.
+if [ -n "${ANTHROPIC_CUSTOM_HEADERS:-}" ]; then
+  ANTHROPIC_CUSTOM_HEADERS=$(printf '%s\n' "$ANTHROPIC_CUSTOM_HEADERS" | LC_ALL=C awk -v nested="${CLAUDECODE:-}" '
+    {
+      line = $0; low = tolower(line); sub(/^[[:space:]]+/, "", low)
+      if (low ~ /^x-opencodex-api-key[[:space:]]*:/) next
+      if (low ~ /^x-lgw-cache-key[[:space:]]*:[[:space:]]*claude-[^:]*:/) next
+      if (nested != "") {
+        if (low ~ /^x-lgw-(cache-key|claude-code-catalog|first-byte-budget-s|affinity-key|client-host|wait-for-reset)[[:space:]]*:/) next
+        if (low ~ /^x-user-id[[:space:]]*:[[:space:]]*claude-/) next
+      }
+      print line
+    }')
+  [ -n "$ANTHROPIC_CUSTOM_HEADERS" ] || unset ANTHROPIC_CUSTOM_HEADERS
+fi
+
 # Credentials are selective: existing Anthropic credentials, an optional
 # launcher env file (loaded above), or exactly one Doppler personal/dev secret,
 # which Claude Code reads itself through apiKeyHelper (sent as both x-api-key and
 # Bearer) so the key never enters its environment.
 for reserved_header in authorization x-api-key x-lgw-cache-key x-lgw-claude-code-catalog; do
   printf '%s\n' "${ANTHROPIC_CUSTOM_HEADERS:-}" |
-    grep -qi "^[[:space:]]*$reserved_header[[:space:]]*:" &&
+    grep -qi "^[[:space:]]*${reserved_header}[[:space:]]*:" &&
     die 64 "ANTHROPIC_CUSTOM_HEADERS already sets $reserved_header"
 done
 if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
@@ -288,14 +322,20 @@ elif [ -n "${ANTHROPIC_AUTH_TOKEN:-}" ]; then
   key_helper=
 else
   # The launcher's own catalog and usage reads take the same key once, in memory.
-  gateway_key=$($key_helper 2>/dev/null) && [ -n "$gateway_key" ] ||
+  gateway_key=$(doppler secrets get "$key_secret" -p personal -c dev --plain --scope "$HOME" 2>/dev/null) && [ -n "$gateway_key" ] ||
     die 64 "no API key found. Export ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY,
   create $env_file, or provide $key_secret in Doppler personal/dev."
   auth_header=$(printf 'x-api-key: %s' "$gateway_key" | jq -Rsr '@json')
   unset gateway_key ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
 fi
 
-usage_key="claude-any-llm:$(uuidgen | tr '[:upper:]' '[:lower:]')"
+usage_uuid=$(uuidgen 2>/dev/null | LC_ALL=C tr '[:upper:]' '[:lower:]') || :
+[ -n "$usage_uuid" ] || [ ! -r /proc/sys/kernel/random/uuid ] ||
+  usage_uuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null) || :
+[ -n "$usage_uuid" ] || ! command -v python3 >/dev/null 2>&1 ||
+  usage_uuid=$(python3 -c 'import uuid; print(uuid.uuid4())' 2>/dev/null) || :
+[ -n "$usage_uuid" ] || usage_uuid="$$-$(date +%s)"
+usage_key="claude-any-llm:$usage_uuid"
 if [ -n "${ANTHROPIC_CUSTOM_HEADERS:-}" ]; then
   ANTHROPIC_CUSTOM_HEADERS="$ANTHROPIC_CUSTOM_HEADERS
 X-LGW-Cache-Key: $usage_key
@@ -336,7 +376,7 @@ catalog=$(
     printf '%s\n' 'header = "anthropic-version: 2023-06-01"'
     printf '%s\n' 'header = "X-LGW-Claude-Code-Catalog: 1"'
     printf '%s\n' 'header = "accept: application/json"'
-  } | curl --silent --show-error --fail --max-time 10 --config - \
+  } | curl --silent --show-error --fail --connect-timeout 5 --max-time 10 --config - \
     "$ANTHROPIC_BASE_URL/v1/models?limit=1000"
 ) || die 69 "gateway compatibility catalog unavailable"
 
@@ -516,12 +556,78 @@ settings=$(jq -cn \
     }
   } + (if $key_helper == "" then {} else {apiKeyHelper: $key_helper} end)')
 
+# Merge caller inline --settings over launcher settings (concatenating hooks.* arrays);
+# reject a trailing bare --settings with no value before launching.
+merge_caller_settings() {
+  _inline=$1
+  while :; do
+    case "$_inline" in [[:space:]]*) _inline=${_inline#?} ;; *) break ;; esac
+  done
+  case "$_inline" in
+    \{*)
+      if _merged=$(printf '%s' "$1" | jq -c --argjson base "$settings" '
+        if type != "object" then error("not an object")
+        else
+          . as $ovr | ($base * .) as $m
+          | if (($base.hooks | type) == "object") and (($ovr.hooks | type) == "object") then
+              $m + {hooks: (($base.hooks * $ovr.hooks)
+                + reduce (($ovr.hooks | keys_unsorted)[] | select(($base.hooks[.] | type) == "array" and ($ovr.hooks[.] | type) == "array")) as $hk
+                    ({}; . + {($hk): ($base.hooks[$hk] + $ovr.hooks[$hk])}))}
+            else $m end
+        end
+      ' 2>/dev/null); then
+        printf '%s' "$_merged"
+      else
+        say "could not merge caller --settings; passing caller settings alone"
+        printf '%s' "$1"
+      fi ;;
+    *)
+      say "--settings '$1' is not inline JSON, so session runs without launcher settings"
+      printf '%s' "$1" ;;
+  esac
+}
+
+caller_settings_seen=false
+set -- "$@" "$model_argument_boundary"
+while [ "$1" != "$model_argument_boundary" ]; do
+  case "$1" in
+    --settings)
+      shift
+      [ "$1" != "$model_argument_boundary" ] || die 64 "--settings needs a value"
+      caller_settings_seen=true
+      merged_settings=$(merge_caller_settings "$1")
+      shift
+      set -- "$@" --settings "$merged_settings"
+      ;;
+    --settings=*)
+      caller_settings_seen=true
+      merged_settings=$(merge_caller_settings "${1#--settings=}")
+      shift
+      set -- "$@" --settings "$merged_settings"
+      ;;
+    --)
+      argument=$1; shift; set -- "$@" "$argument"
+      while [ "$1" != "$model_argument_boundary" ]; do
+        argument=$1; shift; set -- "$@" "$argument"
+      done ;;
+    *) argument=$1; shift; set -- "$@" "$argument" ;;
+  esac
+done
+shift
+[ "$caller_settings_seen" = true ] || set -- --settings "$settings" --model "$selected_id" "$@"
+[ "$caller_settings_seen" = false ] || set -- --model "$selected_id" "$@"
+
 # Keep the wrapper alive when the foreground Claude process receives terminal
 # interruption, so the authoritative gateway session ledger is still printed.
 trap ':' INT TERM
 unset CODEX_LB_API_KEY
-PATH="$HOME/.local/libexec/codex-lb:$PATH" \
-  claude --settings "$settings" --model "$selected_id" "$@"
+if command -v agent-scope >/dev/null 2>&1; then
+  PATH="$HOME/.local/libexec/codex-lb:$PATH" \
+    agent-scope claude "$@"
+else
+  PATH="$HOME/.local/libexec/codex-lb:$PATH" \
+    claude "$@"
+fi
 claude_status=$?
 # Claude has returned, so keep impatient follow-up interrupts from killing the
 # bounded authoritative-ledger read. Ignored dispositions also protect curl;
@@ -532,7 +638,7 @@ usage_json=$(
   {
     printf 'header = %s\n' "$auth_header"
     printf '%s\n' 'header = "accept: application/json"'
-  } | curl --silent --show-error --fail --max-time 8 \
+  } | curl --silent --show-error --fail --connect-timeout 5 --max-time 8 \
     --retry 2 --retry-max-time 20 --config - --get \
     --data-urlencode "cache_key=$usage_key" \
     "$ANTHROPIC_BASE_URL/api/usage/session"
