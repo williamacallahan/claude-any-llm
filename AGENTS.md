@@ -43,14 +43,13 @@ the first lane that can actually catch the regression.
 | Lane | Command | Proves |
 | --- | --- | --- |
 | 1. Parse | `sh -n claude-any-llm` | The script is valid POSIX `sh`. |
-| 2. Lint | `shellcheck -s sh -e SC1090 claude-any-llm` | No new shell defects. |
+| 2. Lint | `shellcheck -s sh claude-any-llm` | No new shell defects. |
 | 3. Drift | `cmp claude-any-llm ~/Developer/git/llm-inference-network/llm-gateway/scripts/claude-any-llm` | The mirror is byte-identical to canonical, so canonical's suite covers this file. |
 | 4. Probe | `./claude-any-llm --model` (and other argv errors) | Pre-network argument handling, without credentials. Ephemeral — never commit. |
 | 5. Behavior | in `llm-inference-network/llm-gateway/backend`: `uv run --quiet python -m pytest -q tests/unit/test_scripts/test_claude_any_llm_launcher.py tests/unit/test_scripts/test_claude_any_llm_catalog_window.py` | The launcher's committed contracts. New tests go here, never in this repo. |
 
-The lane-2 exclusion (SC1090) is a verified non-defect, not silencing: it covers
-the deliberately runtime-variable `. "$env_file"` source statement. Drop any
-exclusion the moment its line changes.
+Lane 2 runs with no exclusions: the one runtime-variable `. "$env_file"` source
+statement carries an inline `# shellcheck source=/dev/null` directive in the script.
 
 Lanes 1-4 need no credentials and no network. Anything past argument parsing
 (catalog fetch, Doppler credential resolution, launching `claude`) requires the

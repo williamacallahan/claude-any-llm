@@ -31,6 +31,7 @@ if [ -f "$env_file" ]; then
     _saved_count=$((_saved_count + 1))
   done
   set -a
+  # shellcheck source=/dev/null # the env file path is chosen at run time (CLAUDE_LLM_ENV_FILE)
   . "$env_file"
   set +a
   _i=0 _restore_name="" _restore_val=""
