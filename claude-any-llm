@@ -514,8 +514,7 @@ export CLAUDE_CODE_SUBAGENT_MODEL=inherit
 # settings; the exports above still serve the launcher's own catalog and usage
 # reads. ANTHROPIC_CUSTOM_HEADERS stays process-only: a caller-added header may
 # carry a secret, and inline settings are visible in argv.
-settings=$(jq -cn \
-  --argjson rows "$rows" \
+settings=$(printf '%s\n' "$rows" | jq -c \
   --arg classifier "$classifier_model" \
   --arg key_helper "$key_helper" \
   --arg max_context "$max_context_tokens" \
@@ -528,7 +527,7 @@ settings=$(jq -cn \
   --arg stream_idle_timeout "$CLAUDE_STREAM_IDLE_TIMEOUT_MS" \
   --arg agent_stall_timeout "$CLAUDE_ASYNC_AGENT_STALL_TIMEOUT_MS" '{
     autoCompactEnabled: true,
-    availableModels: ((($rows | map(.id)) + [$classifier]) | map(select(length > 0)) | unique),
+    availableModels: (((map(.id)) + [$classifier]) | map(select(length > 0)) | unique),
     enforceAvailableModels: true,
     env: {
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: $max_context,
