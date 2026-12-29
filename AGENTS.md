@@ -1,12 +1,13 @@
 # AGENTS.md
 
-`claude-any-llm` is a single POSIX `sh` script (no package manager, no test
-runner, no build). This repo is the **published mirror**; the canonical script
-is `llm-gateway/scripts/claude-any-llm` in `llm-inference-network`, and the
-launcher's behavioral tests live beside it in
-`llm-gateway/backend/tests/unit/test_scripts/`. Edit the canonical script and
-republish with `llm-gateway/scripts/publish-claude-any-llm.sh`; do not edit
-`claude-any-llm` here directly.
+`claude-any-llm` is a published mirror of the POSIX `sh` launcher script from
+`llm-inference-network` (`llm-gateway/scripts/claude-any-llm`), paired with the
+standalone `install.sh` bootstrap script in this repository. The launcher's
+behavioral tests live beside it in
+`llm-gateway/backend/tests/unit/test_scripts/`. Edit the canonical launcher
+script and republish with `llm-gateway/scripts/publish-claude-any-llm.sh`; do
+not edit `claude-any-llm` here directly. `install.sh` is authored directly in
+this repository.
 
 ## Test and verification doctrine
 
@@ -42,8 +43,8 @@ the first lane that can actually catch the regression.
 
 | Lane | Command | Proves |
 | --- | --- | --- |
-| 1. Parse | `sh -n claude-any-llm` | The script is valid POSIX `sh`. |
-| 2. Lint | `shellcheck -s sh claude-any-llm` | No new shell defects. |
+| 1. Parse | `sh -n claude-any-llm && sh -n install.sh` | Both scripts are valid POSIX `sh`. |
+| 2. Lint | `shellcheck -s sh claude-any-llm install.sh` | No new shell defects. |
 | 3. Drift | `cmp claude-any-llm ~/Developer/git/llm-inference-network/llm-gateway/scripts/claude-any-llm` | The mirror is byte-identical to canonical, so canonical's suite covers this file. |
 | 4. Probe | `./claude-any-llm --model` (and other argv errors) | Pre-network argument handling, without credentials. Ephemeral — never commit. |
 | 5. Behavior | in `llm-inference-network/llm-gateway/backend`: `uv run --quiet python -m pytest -q tests/unit/test_scripts/test_claude_any_llm_launcher.py tests/unit/test_scripts/test_claude_any_llm_catalog_window.py` | The launcher's committed contracts. New tests go here, never in this repo. |

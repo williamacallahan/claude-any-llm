@@ -9,7 +9,40 @@ repo is the published copy; sync it with
 `llm-gateway/scripts/publish-claude-any-llm.sh` from that repo — do not edit
 the script here directly.
 
-## Install
+## Quick Install (Claude Code + Pi + Gateway Aliases)
+
+`install.sh` installs official Claude Code (`https://claude.ai/install.sh`),
+official Pi (`https://pi.dev/install.sh`), and the `claude-any-llm` launcher,
+merges your gateway provider into `~/.pi/agent/models.json`, writes a shared
+POSIX helper at `~/.config/claude-any-llm/shell.sh`, and wires idempotent
+`zsh` and `bash` aliases (`claude-gw`, `claude-any-llm`, `pi-gw`, plus
+`claude` and `pi` unless `--no-default-aliases` is passed).
+
+### With Infisical secret injection
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/williamacallahan/claude-any-llm/main/install.sh | sh -s -- \
+  --gateway-url https://api.llm-gateway.example.com \
+  --infisical-domain https://infisical.example.com \
+  --infisical-project-id YOUR_PROJECT_ID \
+  --infisical-env prod \
+  --infisical-path /your-machine \
+  --pi-models deepseek/deepseek-v4.1-flash,qwen3.8-flash \
+  --user-id you:your-machine
+```
+
+### Standalone (env file or exported env var)
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/williamacallahan/claude-any-llm/main/install.sh | sh -s -- \
+  --gateway-url https://api.llm-gateway.example.com \
+  --pi-models deepseek/deepseek-v4.1-flash,qwen3.8-flash
+```
+
+Pass `--help` to inspect all flags (`--key-var`, `--claude-model`, `--pi-provider`,
+`--pi-model`, `--no-default-aliases`, `--skip-*`, and `--dry-run`).
+
+## Install Launcher Only
 
 ```sh
 curl -fsSL -o ~/.local/bin/claude-any-llm \
