@@ -26,8 +26,8 @@ behavior it claims to prove, and asserts on that file's text, is banned. It
 restates the implementation instead of exercising it, so it passes for a broken
 script and fails for a correct rewrite. The only carve-out is a generated-output
 gate, where the text *is* the contract — here that is the mirror drift check
-(`cmp` against canonical), which legitimately compares bytes because byte
-equality is the published guarantee. Deciding question before committing any
+(`--check-mirror` against the canonical bundle). The publisher inlines the
+shared settings and headers, then compares the complete standalone bytes. Deciding question before committing any
 test: **would it fail under a plausible regression implemented with different
 text?** If no, delete it.
 
@@ -45,7 +45,7 @@ the first lane that can actually catch the regression.
 | --- | --- | --- |
 | 1. Parse | `sh -n claude-any-llm && sh -n install.sh` | Both scripts are valid POSIX `sh`. |
 | 2. Lint | `shellcheck -s sh claude-any-llm install.sh` | No new shell defects. |
-| 3. Drift | `cmp claude-any-llm ~/Developer/git/llm-inference-network/llm-gateway/scripts/claude-any-llm` | The mirror is byte-identical to canonical, so canonical's suite covers this file. |
+| 3. Drift | `~/Developer/git/llm-inference-network/llm-gateway/scripts/publish-claude-any-llm.sh --check-mirror ./claude-any-llm` | The mirror matches the tested standalone bundle byte for byte. |
 | 4. Probe | `./claude-any-llm --model` (and other argv errors) | Pre-network argument handling, without credentials. Ephemeral — never commit. |
 | 5. Behavior | in `llm-inference-network/llm-gateway/backend`: `uv run --quiet python -m pytest -q tests/unit/test_scripts/test_claude_any_llm_launcher.py tests/unit/test_scripts/test_claude_any_llm_catalog_window.py` | The launcher's committed contracts. New tests go here, never in this repo. |
 

@@ -643,10 +643,20 @@ _claude_any_llm_with_secrets() {
   fi
   if [ -f "$_gw_env_file" ]; then
     (
+      set +xv
+      # The alias must read the configured key before launching. Preserve even
+      # an empty caller opt-out and do not source the same file a second time.
+      _gw_hints=${CLAUDE_CODE_GATEWAY_HINT_HEADERS+x}
+      _gw_hint_value=${CLAUDE_CODE_GATEWAY_HINT_HEADERS-}
+      _gw_skill=${CLAUDE_CODE_DISABLE_CLAUDE_API_SKILL+x}
+      _gw_skill_value=${CLAUDE_CODE_DISABLE_CLAUDE_API_SKILL-}
       set -a
       # shellcheck source=/dev/null
       . "$_gw_env_file"
-      set +a
+      set +axv
+      if [ "$_gw_hints" = x ]; then export CLAUDE_CODE_GATEWAY_HINT_HEADERS="$_gw_hint_value"; fi
+      if [ "$_gw_skill" = x ]; then export CLAUDE_CODE_DISABLE_CLAUDE_API_SKILL="$_gw_skill_value"; fi
+      export CLAUDE_LLM_ENV_FILE=/dev/null
       exec "$@"
     )
     _rc=$?
