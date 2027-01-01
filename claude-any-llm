@@ -305,6 +305,8 @@ export CLAUDE_CODE_DISABLE_CLAUDE_API_SKILL="${CLAUDE_CODE_DISABLE_CLAUDE_API_SK
 # Only the client knows which request is a fork, compaction, or side call. An empty
 # value or opt-out survives, and settings still take precedence over this default.
 export CLAUDE_CODE_GATEWAY_HINT_HEADERS="${CLAUDE_CODE_GATEWAY_HINT_HEADERS-1}"
+# Suppress background subagent progress summaries whose micro-calls bypass KV caching.
+export CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES="${CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES:-1}"
 launcher_settings_is_inline() {
   while :; do
     case "$1" in
@@ -424,11 +426,87 @@ launcher_prepare_gateway_headers() {
   fi
   launcher_append_header_if_missing "X-User-ID" "claude-code:codeAgent"
 }
+
+launcher_is_uuid() {
+  case "$1" in *'
+'*) return 1 ;; esac
+  printf '%s\n' "$1" | LC_ALL=C grep -Eq '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+}
+
+# Claude Code's top-level --fork-session allocates a fresh session ID without emitting
+# parent-session lineage headers. Resolve the forked parent from CLI flags so the gateway
+# can reuse its warm KV cache slot before falling back to ordinary affinity.
+launcher_add_fork_parent_headers() {
+  launcher_hint_opt=$(printf '%s' "${CLAUDE_CODE_GATEWAY_HINT_HEADERS:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+  case "$launcher_hint_opt" in
+    '' | 0 | false | no) return 0 ;;
+  esac
+  launcher_fork_seen=0
+  launcher_fork_continuing=0
+  launcher_fork_resume=
+  launcher_fork_session_id=
+  launcher_fork_expect=
+  for launcher_arg do
+    case "$launcher_fork_expect" in
+      ignore) launcher_fork_expect=; continue ;;
+      session) launcher_fork_session_id=$launcher_arg; launcher_fork_expect=; continue ;;
+      resume)
+        launcher_fork_expect=
+        case "$launcher_arg" in
+          --) break ;;
+          -*) ;;
+          *) launcher_fork_resume=$launcher_arg; continue ;;
+        esac
+        ;;
+    esac
+    case "$launcher_arg" in
+      --) break ;;
+      --fork-session) launcher_fork_seen=1 ;;
+      --resume | -r) launcher_fork_expect=resume ;;
+      --resume=*) launcher_fork_resume=${launcher_arg#*=} ;;
+      -r?*) launcher_fork_resume=${launcher_arg#-r} ;;
+      -c | --continue) launcher_fork_continuing=1 ;;
+      --session-id) launcher_fork_expect=session; launcher_fork_session_id= ;;
+      --session-id=*) launcher_fork_session_id=${launcher_arg#*=} ;;
+      --model | -m | --effort | -e | --settings | --agents | --system-prompt | \
+      --append-system-prompt | --system-prompt-file | --append-system-prompt-file | \
+      --disallowedTools | --disallowed-tools | --allowedTools | --allowed-tools | \
+      --mcp-config | --plugin-dir | --permission-mode | --output-format | \
+      --input-format | --max-turns | --add-dir | --fallback-model)
+        launcher_fork_expect=ignore ;;
+    esac
+  done
+  [ "$launcher_fork_seen" = 1 ] || return 0
+  launcher_fork_parent=$launcher_fork_resume
+  if [ -z "$launcher_fork_parent" ] && [ "$launcher_fork_continuing" = 1 ]; then
+    launcher_project_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects/$(printf '%s' "$(pwd -P)" | LC_ALL=C tr -c 'A-Za-z0-9' '-')"
+    if [ -d "$launcher_project_dir" ]; then
+      launcher_nl=$(printf '\n_')
+      launcher_nl=${launcher_nl%_}
+      launcher_list=$(LC_ALL=C ls -1t -- "$launcher_project_dir"/????????-????-????-????-????????????.jsonl 2>/dev/null) || launcher_list=
+      launcher_latest=${launcher_list%%"$launcher_nl"*}
+      if [ -n "$launcher_latest" ]; then
+        launcher_fork_parent=${launcher_latest##*/}
+        launcher_fork_parent=${launcher_fork_parent%.jsonl}
+      fi
+    fi
+  fi
+  launcher_fork_parent=$(printf '%s' "$launcher_fork_parent" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+  launcher_fork_session_id=$(printf '%s' "$launcher_fork_session_id" | LC_ALL=C tr '[:upper:]' '[:lower:]')
+  launcher_is_uuid "$launcher_fork_parent" || return 0
+  [ "$launcher_fork_parent" != "$launcher_fork_session_id" ] || return 0
+  if ! launcher_has_header "X-LGW-Parent-Session-Id" &&
+    ! launcher_has_header "X-LGW-Session-Lifecycle"; then
+    launcher_append_header_if_missing "X-LGW-Parent-Session-Id" "$launcher_fork_parent"
+    launcher_append_header_if_missing "X-LGW-Session-Lifecycle" "fork"
+  fi
+}
 # Use the same accounting family even when installed under another name.
 launcher_name=claude-any-llm
 launcher_prepare_gateway_headers "${CLAUDE_LLM_FIRST_BYTE_BUDGET_S:-1500}" \
   --keep-top-level-wait x-lgw-cache-key x-lgw-claude-code-catalog
 : "${usage_key:?missing gateway session usage key}"
+launcher_add_fork_parent_headers "$@"
 
 # Credentials are selective: existing Anthropic credentials, an optional
 # launcher env file (loaded above), or exactly one Doppler personal/dev secret,
