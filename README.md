@@ -44,6 +44,9 @@ listed model. For models with smaller limits, pass the smallest values your
 gateway publishes as `--pi-context-window` and `--pi-max-tokens`; otherwise Pi
 compacts too late and the model rejects the prompt.
 
+Pi has no web search of its own. Pass `--pi-web-search` to let it search through a
+gateway that runs searches for Chat Completions requests with `web_search_options`.
+
 Pass `--help` to inspect all flags (`--key-var`, `--claude-model`, `--pi-provider`,
 `--pi-model`, `--no-default-aliases`, `--skip-*`, and `--dry-run`).
 
