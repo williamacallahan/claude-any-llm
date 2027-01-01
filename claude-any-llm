@@ -317,11 +317,17 @@ launcher_settings_is_inline() {
 
 # Slurp both objects before producing anything. Input, including any settings-file
 # credentials, stays off jq's argv and parser diagnostics stay off stderr.
+# Within one settings object a model's own effort cap replaces the top-level one, so a
+# caller's lower top-level cap is carried into the launcher's per-model caps.
 launcher_merge_settings_json() {
   { printf '%s\n' "$1"; cat; } | jq -ces '
     if length != 2 or (all(.[]; type == "object") | not) then error("expected two settings objects")
     else
-      .[0] as $base | .[1] as $ovr | ($base * $ovr) as $m
+      .[0] as $base | .[1] as $ovr
+      | (["low", "medium", "high", "xhigh", "max"] | index($ovr.maxEffortLevel // "max")) as $caller_cap
+      | (reduce ($base.modelSettings // {} | keys_unsorted[]) as $id ($base;
+          if $caller_cap != null and $caller_cap < (["low", "medium", "high", "xhigh", "max"] | index($base.modelSettings[$id].maxEffortLevel))
+          then .modelSettings[$id].maxEffortLevel = $ovr.maxEffortLevel else . end) * $ovr) as $m
       | if ($base.hooks | type) != "object" then $m
         elif ($ovr.hooks | type) != "object" then $m + {hooks: $base.hooks}
         else
@@ -550,7 +556,8 @@ rows=$(printf '%s\n' "$catalog" | jq -ce '
     or ([.data[].id] | unique | length) != (.data | length)
     or ([.data[].canonical_id] | unique | length) != (.data | length)
   then error("malformed compatibility catalog")
-  else .data
+  else .data | map(((.capabilities?.effort? | objects) // {}) as $effort
+    | .published_effort = [("low", "medium", "high", "xhigh", "max") | select($effort[.].supported? == true)])
   end
 ' 2>/dev/null) || die 65 "gateway returned a malformed compatibility catalog"
 
@@ -668,6 +675,16 @@ export ANTHROPIC_SMALL_FAST_MODEL="$selected_id"
 export CLAUDE_CODE_SUBAGENT_MODEL=inherit
 [ -z "$classifier_model" ] || export CLAUDE_CODE_AUTO_MODE_MODEL="$classifier_model"
 
+# Claude Code offers every effort level for an id it does not know, and the gateway refuses
+# one the alias does not publish (HTTP 400 unpreservable_reasoning_intent), which ends the
+# turn. modelSettings below caps each row at its highest level; only this list can withhold
+# xhigh from a row that publishes max without it. The caller's own entries stay in force.
+effort_gaps=$(printf '%s\n' "$rows" | jq -r '
+  [.[] | select(.published_effort | index("max") and (index("xhigh") | not)) | "\(.id)=-xhigh_effort"] | join(";")
+') || die 65 "cannot read effort levels from the gateway compatibility catalog"
+[ -z "$effort_gaps" ] ||
+  export CLAUDE_CODE_MODEL_CAPABILITIES="${CLAUDE_CODE_MODEL_CAPABILITIES:+$CLAUDE_CODE_MODEL_CAPABILITIES;}$effort_gaps"
+
 # Settings-file env outranks process env, so the routing, model, and timeout
 # values are restated in the inline settings, which outrank user and project
 # settings; the exports above still serve the launcher's own catalog and usage
@@ -688,6 +705,8 @@ settings=$(printf '%s\n' "$rows" | jq -c \
     autoCompactEnabled: true,
     availableModels: (((map(.id)) + [$classifier]) | map(select(length > 0)) | unique),
     enforceAvailableModels: true,
+    modelSettings: (map({key: .id, value: {maxEffortLevel: (.published_effort | last)}}
+      | select(.value.maxEffortLevel | . != null and . != "max")) | from_entries),
     env: {
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: $max_context,
       CLAUDE_CODE_AUTO_COMPACT_WINDOW: $auto_compact,
