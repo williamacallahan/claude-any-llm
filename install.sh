@@ -20,6 +20,8 @@ CLAUDE_GATEWAY_MODEL="${CLAUDE_GATEWAY_MODEL:-deepseek/deepseek-v4.1-flash}"
 PI_GATEWAY_PROVIDER="${PI_GATEWAY_PROVIDER:-llm-gateway}"
 PI_GATEWAY_MODEL="${PI_GATEWAY_MODEL:-deepseek/deepseek-v4.1-flash}"
 PI_GATEWAY_MODELS="${PI_GATEWAY_MODELS:-}"
+PI_CONTEXT_WINDOW="${PI_CONTEXT_WINDOW:-1048576}"
+PI_MAX_TOKENS="${PI_MAX_TOKENS:-131072}"
 GATEWAY_USER_ID="${GATEWAY_USER_ID:-}"
 
 NO_DEFAULT_ALIASES=false
@@ -49,6 +51,8 @@ Options:
   --pi-provider ID              Provider ID in Pi models.json (default: llm-gateway)
   --pi-model ID                 Default model for pi-gw (default: deepseek/deepseek-v4.1-flash)
   --pi-models CSV               Additional comma-separated model IDs for Pi models.json
+  --pi-context-window TOKENS    Context window Pi assumes for every listed model (default: 1048576)
+  --pi-max-tokens TOKENS        Output limit Pi requests for every listed model (default: 131072)
   --user-id LABEL               Optional X-User-ID header value for Claude and Pi
   --no-default-aliases          Define only claude-gw, claude-any-llm, and pi-gw (leave claude/pi unaliased)
   --skip-claude                 Skip installing Claude Code
@@ -140,6 +144,14 @@ validate_model_id() {
   esac
 }
 
+validate_token_count() {
+  label=$1
+  val=$2
+  case "$val" in
+    "" | 0* | *[!0-9]*) die 64 "$label must be a positive whole number of tokens" ;;
+  esac
+}
+
 validate_user_id() {
   val=$1
   printf '%s' "$val" | LC_ALL=C awk '
@@ -208,6 +220,10 @@ while [ "$#" -gt 0 ]; do
     --pi-model=*) PI_GATEWAY_MODEL=${1#*=}; shift ;;
     --pi-models) require_value "$@"; PI_GATEWAY_MODELS=$2; shift 2 ;;
     --pi-models=*) PI_GATEWAY_MODELS=${1#*=}; shift ;;
+    --pi-context-window) require_value "$@"; PI_CONTEXT_WINDOW=$2; shift 2 ;;
+    --pi-context-window=*) PI_CONTEXT_WINDOW=${1#*=}; shift ;;
+    --pi-max-tokens) require_value "$@"; PI_MAX_TOKENS=$2; shift 2 ;;
+    --pi-max-tokens=*) PI_MAX_TOKENS=${1#*=}; shift ;;
     --user-id) require_value "$@"; GATEWAY_USER_ID=$2; shift 2 ;;
     --user-id=*) GATEWAY_USER_ID=${1#*=}; shift ;;
     --no-default-aliases) NO_DEFAULT_ALIASES=true; shift ;;
@@ -238,6 +254,8 @@ validate_path "--infisical-path" "$INFISICAL_PATH"
 validate_slug "--pi-provider" "$PI_GATEWAY_PROVIDER"
 validate_model_id "--claude-model" "$CLAUDE_GATEWAY_MODEL"
 validate_model_id "--pi-model" "$PI_GATEWAY_MODEL"
+validate_token_count "--pi-context-window" "$PI_CONTEXT_WINDOW"
+validate_token_count "--pi-max-tokens" "$PI_MAX_TOKENS"
 
 GATEWAY_ORIGIN=""
 if [ -n "$GATEWAY_URL" ]; then
@@ -484,7 +502,9 @@ write_pi_models_json() {
       rm -f "$_staged"
       die 65 "$_target is not a valid JSON object; fix it before rerunning"
     }
-    _models_json=$(printf '%s\n' "$PI_MODEL_LIST" | jq -Rsc '
+    _models_json=$(printf '%s\n' "$PI_MODEL_LIST" | jq -Rsc \
+      --argjson context_window "$PI_CONTEXT_WINDOW" \
+      --argjson max_tokens "$PI_MAX_TOKENS" '
       split("\n")
       | map(select(length > 0))
       | map({
@@ -492,8 +512,8 @@ write_pi_models_json() {
           name: .,
           reasoning: true,
           input: ["text"],
-          contextWindow: 1048576,
-          maxTokens: 131072
+          contextWindow: $context_window,
+          maxTokens: $max_tokens
         })
     ')
     jq \
@@ -526,6 +546,8 @@ write_pi_models_json() {
     PI_CFG_API_KEY="$_api_key_ref" \
     PI_CFG_USER_ID="$GATEWAY_USER_ID" \
     PI_CFG_MODELS="$PI_MODEL_LIST" \
+    PI_CFG_CONTEXT_WINDOW="$PI_CONTEXT_WINDOW" \
+    PI_CFG_MAX_TOKENS="$PI_MAX_TOKENS" \
     python3 -c '
 import json, os, sys
 base_path = os.environ["PI_CFG_BASE"]
@@ -543,8 +565,8 @@ models = [
         "name": m,
         "reasoning": True,
         "input": ["text"],
-        "contextWindow": 1048576,
-        "maxTokens": 131072,
+        "contextWindow": int(os.environ["PI_CFG_CONTEXT_WINDOW"]),
+        "maxTokens": int(os.environ["PI_CFG_MAX_TOKENS"]),
     }
     for m in os.environ["PI_CFG_MODELS"].splitlines()
     if m

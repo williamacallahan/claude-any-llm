@@ -39,6 +39,11 @@ curl -fsSL https://raw.githubusercontent.com/williamacallahan/claude-any-llm/mai
   --pi-models deepseek/deepseek-v4.1-flash,qwen3.8-flash
 ```
 
+Pi assumes a 1,048,576-token context window and 131,072 output tokens for every
+listed model. For models with smaller limits, pass the smallest values your
+gateway publishes as `--pi-context-window` and `--pi-max-tokens`; otherwise Pi
+compacts too late and the model rejects the prompt.
+
 Pass `--help` to inspect all flags (`--key-var`, `--claude-model`, `--pi-provider`,
 `--pi-model`, `--no-default-aliases`, `--skip-*`, and `--dry-run`).
 
