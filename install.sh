@@ -20,12 +20,12 @@ CLAUDE_GATEWAY_MODEL="${CLAUDE_GATEWAY_MODEL:-deepseek/deepseek-v4.1-flash}"
 PI_GATEWAY_PROVIDER="${PI_GATEWAY_PROVIDER:-llm-gateway}"
 PI_GATEWAY_MODEL="${PI_GATEWAY_MODEL:-deepseek/deepseek-v4.1-flash}"
 PI_GATEWAY_MODELS="${PI_GATEWAY_MODELS:-}"
-PI_CONTEXT_WINDOW="${PI_CONTEXT_WINDOW:-1048576}"
-PI_MAX_TOKENS="${PI_MAX_TOKENS:-131072}"
+PI_CONTEXT_WINDOW="${PI_CONTEXT_WINDOW:-}"
+PI_MAX_TOKENS="${PI_MAX_TOKENS:-}"
 GATEWAY_USER_ID="${GATEWAY_USER_ID:-}"
 
 NO_DEFAULT_ALIASES=false
-PI_WEB_SEARCH=false
+SKIP_PI_WEB_SEARCH=false
 SKIP_CLAUDE=false
 SKIP_PI=false
 SKIP_LAUNCHER=false
@@ -52,9 +52,8 @@ Options:
   --pi-provider ID              Provider ID in Pi models.json (default: llm-gateway)
   --pi-model ID                 Default model for pi-gw (default: deepseek/deepseek-v4.1-flash)
   --pi-models CSV               Additional comma-separated model IDs for Pi models.json
-  --pi-context-window TOKENS    Context window Pi assumes for every listed model (default: 1048576)
-  --pi-max-tokens TOKENS        Output limit Pi requests for every listed model (default: 131072)
-  --pi-web-search               Let Pi search the web through the gateway (it must run web_search_options)
+  --pi-context-window TOKENS    Context window for every listed model (default: Pi's own, 128000)
+  --pi-max-tokens TOKENS        Output limit for every listed model (default: Pi's own, 16384)
   --user-id LABEL               Optional X-User-ID header value for Claude and Pi
   --no-default-aliases          Define only claude-gw, claude-any-llm, and pi-gw (leave claude/pi unaliased)
   --skip-claude                 Skip installing Claude Code
@@ -62,6 +61,7 @@ Options:
   --skip-launcher               Skip installing ~/.local/bin/claude-any-llm
   --skip-infisical              Skip installing the Infisical CLI
   --skip-pi-config              Skip updating ~/.pi/agent/models.json
+  --skip-pi-web-search          Do not give Pi a web_search tool
   --skip-shell-rc               Skip updating ~/.zshrc, ~/.bashrc, and ~/.bash_profile
   --claude-installer-url URL    Override Claude Code installer URL
   --pi-installer-url URL        Override Pi installer URL
@@ -150,7 +150,7 @@ validate_token_count() {
   label=$1
   val=$2
   case "$val" in
-    "" | 0* | *[!0-9]*) die 64 "$label must be a positive whole number of tokens" ;;
+    0* | *[!0-9]*) die 64 "$label must be a positive whole number of tokens" ;;
   esac
 }
 
@@ -228,7 +228,7 @@ while [ "$#" -gt 0 ]; do
     --pi-max-tokens=*) PI_MAX_TOKENS=${1#*=}; shift ;;
     --user-id) require_value "$@"; GATEWAY_USER_ID=$2; shift 2 ;;
     --user-id=*) GATEWAY_USER_ID=${1#*=}; shift ;;
-    --pi-web-search) PI_WEB_SEARCH=true; shift ;;
+    --skip-pi-web-search) SKIP_PI_WEB_SEARCH=true; shift ;;
     --no-default-aliases) NO_DEFAULT_ALIASES=true; shift ;;
     --skip-claude) SKIP_CLAUDE=true; shift ;;
     --skip-pi) SKIP_PI=true; shift ;;
@@ -332,7 +332,7 @@ if [ "$DRY_RUN" = true ]; then
   if [ "$SKIP_PI_CONFIG" = false ] && [ -n "$GATEWAY_ORIGIN" ]; then
     say "dry-run: would merge provider '$PI_GATEWAY_PROVIDER' (${GATEWAY_ORIGIN}/v1) into $HOME/.pi/agent/models.json"
   fi
-  if [ "$PI_WEB_SEARCH" = true ] && [ "$SKIP_PI_CONFIG" = false ] && [ -n "$GATEWAY_ORIGIN" ]; then
+  if [ "$SKIP_PI_WEB_SEARCH" = false ] && [ "$SKIP_PI_CONFIG" = false ] && [ -n "$GATEWAY_ORIGIN" ]; then
     say "dry-run: would write $HOME/.pi/agent/extensions/gateway-web-search.ts"
   fi
   if [ "$SKIP_SHELL_RC" = false ]; then
@@ -515,18 +515,18 @@ write_pi_models_json() {
       die 65 "$_target is not a valid JSON object; fix it before rerunning"
     }
     _models_json=$(printf '%s\n' "$PI_MODEL_LIST" | jq -Rsc \
-      --argjson context_window "$PI_CONTEXT_WINDOW" \
-      --argjson max_tokens "$PI_MAX_TOKENS" '
+      --argjson context_window "${PI_CONTEXT_WINDOW:-null}" \
+      --argjson max_tokens "${PI_MAX_TOKENS:-null}" '
       split("\n")
       | map(select(length > 0))
       | map({
           id: .,
           name: .,
           reasoning: true,
-          input: ["text"],
-          contextWindow: $context_window,
-          maxTokens: $max_tokens
-        })
+          input: ["text"]
+        }
+        + (if $context_window then {contextWindow: $context_window} else {} end)
+        + (if $max_tokens then {maxTokens: $max_tokens} else {} end))
     ')
     jq \
       --arg provider "$PI_GATEWAY_PROVIDER" \
@@ -571,14 +571,18 @@ providers = doc.get("providers")
 if not isinstance(providers, dict):
     providers = {}
     doc["providers"] = providers
+limits = {
+    field: int(os.environ[name])
+    for field, name in (("contextWindow", "PI_CFG_CONTEXT_WINDOW"), ("maxTokens", "PI_CFG_MAX_TOKENS"))
+    if os.environ[name]
+}
 models = [
     {
         "id": m,
         "name": m,
         "reasoning": True,
         "input": ["text"],
-        "contextWindow": int(os.environ["PI_CFG_CONTEXT_WINDOW"]),
-        "maxTokens": int(os.environ["PI_CFG_MAX_TOKENS"]),
+        **limits,
     }
     for m in os.environ["PI_CFG_MODELS"].splitlines()
     if m
@@ -614,20 +618,82 @@ with open(os.environ["PI_CFG_OUT"], "w", encoding="utf-8") as f:
   unset _pi_dir _target _existed _base _staged _api_key_ref _base_url
 }
 
+# Gives Pi the web_search tool Claude Code already has. Both send the gateway
+# Anthropic's documented web_search server tool, so one search setup serves both.
 write_pi_web_search() {
   _ext="$HOME/.pi/agent/extensions/gateway-web-search.ts"
+  if [ "$SKIP_PI_WEB_SEARCH" = true ]; then
+    if [ -f "$_ext" ] && head -n 1 "$_ext" | grep -q 'claude-any-llm install.sh'; then
+      rm -f "$_ext"
+      say "removed Pi's web_search tool ($_ext)"
+    fi
+    unset _ext
+    return 0
+  fi
   mkdir -p "${_ext%/*}"
-  cat > "$_ext" <<EOF
-// Generated by claude-any-llm install.sh. Pi has no web search of its own, so
-// this asks the gateway to run a search whenever the model wants one.
+  {
+    printf '%s\n' '// Generated by claude-any-llm install.sh: safe to regenerate.'
+    printf 'const PROVIDER = "%s";\nconst MODEL = "%s";\n' "$PI_GATEWAY_PROVIDER" "$PI_GATEWAY_MODEL"
+    cat <<'EOF'
+
+const parameters = {
+  type: "object",
+  properties: { query: { type: "string", description: "What to search for" } },
+  required: ["query"],
+};
+
+async function search({ query }, signal, ctx) {
+  const model = ctx.model?.provider === PROVIDER ? ctx.model : ctx.modelRegistry.find(PROVIDER, MODEL);
+  if (!model) throw new Error(`Pi has no model for provider ${PROVIDER}.`);
+  const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+  if (!auth.ok) throw new Error(auth.error);
+  const response = await fetch(`${(auth.baseUrl ?? model.baseUrl).replace(/\/+$/, "")}/messages`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "anthropic-version": "2023-06-01",
+      ...(auth.apiKey ? { authorization: `Bearer ${auth.apiKey}` } : {}),
+      ...auth.headers,
+    },
+    body: JSON.stringify({
+      model: model.id,
+      max_tokens: 4096,
+      system: "Search the web for the query, then state the relevant facts in a few sentences.",
+      messages: [{ role: "user", content: `Perform a web search for the query: ${query}` }],
+      tools: [{ type: "web_search_20250305", name: "web_search" }],
+    }),
+    signal,
+  });
+  if (!response.ok) throw new Error(`Web search failed (HTTP ${response.status}): ${(await response.text()).slice(0, 500)}`);
+  const blocks = (await response.json()).content ?? [];
+  const results = blocks.filter(({ type }) => type === "web_search_tool_result").map(({ content }) => content);
+  const sources = new Map(results.filter(Array.isArray).flat().map(({ url, title }) => [url, title || url]));
+  const failure = results.find((content) => content?.error_code)?.error_code;
+  if (!sources.size && failure) throw new Error(`Web search failed: ${failure}`);
+  const answer = blocks.filter(({ type }) => type === "text").map(({ text }) => text).join("").trim();
+  const links = [...sources].map(([url, title]) => `- [${title}](${url})`).join("\n");
+  const text = [answer, links ? `Sources:\n${links}` : "No results."].filter(Boolean).join("\n\n");
+  return { content: [{ type: "text", text }], details: { query, sources: [...sources.keys()] } };
+}
+
 export default function (pi) {
-  pi.on("before_provider_request", (event, ctx) => {
-    if (ctx.model?.provider !== "$PI_GATEWAY_PROVIDER") return;
-    return { ...event.payload, web_search_options: {} };
+  // Registered at session start so another extension's web_search takes over.
+  pi.on("session_start", () => {
+    if (pi.getAllTools().some(({ name }) => name === "web_search")) return;
+    pi.registerTool({
+      name: "web_search",
+      label: "Web Search",
+      description: `Search the web for current information. Returns an answer and its source links. Today is ${new Date().toDateString()}.`,
+      promptSnippet: "Search the web for current information",
+      promptGuidelines: ["After using web_search, cite the sources you relied on as Markdown links."],
+      parameters,
+      execute: (_id, params, signal, _onUpdate, ctx) => search(params, signal, ctx),
+    });
   });
 }
 EOF
-  say "enabled gateway web search for Pi in $_ext"
+  } > "$_ext"
+  say "gave Pi a web_search tool ($_ext)"
   unset _ext
 }
 
@@ -883,7 +949,7 @@ if [ "$SKIP_INFISICAL" = false ] && { [ -n "$INFISICAL_DOMAIN" ] || [ -n "$INFIS
 fi
 if [ "$SKIP_PI_CONFIG" = false ] && [ -n "$GATEWAY_ORIGIN" ]; then
   write_pi_models_json
-  [ "$PI_WEB_SEARCH" = false ] || write_pi_web_search
+  write_pi_web_search
 fi
 if [ "$SKIP_SHELL_RC" = false ]; then
   write_shell_helper
