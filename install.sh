@@ -400,7 +400,13 @@ install_pi() {
   _tmp="$work_dir/pi-install.sh"
   download_file "$PI_INSTALLER_URL" "$_tmp"
   mkdir -p "$HOME/.pi/agent/bin"
-  PATH="$HOME/.pi/agent/bin:$HOME/.local/bin:$PATH" sh "$_tmp" </dev/null
+  # Pi offers to start itself when its output is a terminal, which would open it
+  # before this setup has a key. Piping the output skips only that offer; its
+  # Node.js and install questions still reach the terminal directly.
+  {
+    PATH="$HOME/.pi/agent/bin:$HOME/.local/bin:$PATH" sh "$_tmp" </dev/null && : > "$work_dir/pi-installed"
+  } | cat
+  [ -f "$work_dir/pi-installed" ] || die 1 "Pi was not installed; everything else is ready. Install Node.js 22.19 or newer, then rerun this command."
   if [ -x "$HOME/.pi/agent/bin/pi" ]; then
     _ver=$(PATH="$HOME/.pi/agent/bin:$HOME/.local/bin:$PATH" "$HOME/.pi/agent/bin/pi" --version 2>/dev/null || printf 'installed')
     say "Pi ready: $_ver"
@@ -848,7 +854,6 @@ wire_shell_rcs() {
 
 ensure_jq || true
 [ "$SKIP_CLAUDE" = true ] || install_claude
-[ "$SKIP_PI" = true ] || install_pi
 [ "$SKIP_LAUNCHER" = true ] || install_launcher
 if [ "$SKIP_INFISICAL" = false ] && { [ -n "$INFISICAL_DOMAIN" ] || [ -n "$INFISICAL_PROJECT_ID" ]; }; then
   install_infisical_cli
@@ -860,6 +865,9 @@ if [ "$SKIP_SHELL_RC" = false ]; then
   write_shell_helper
   wire_shell_rcs
 fi
+# Pi runs last: its installer can stop to ask for Node.js, and a refusal there
+# must not leave Claude Code without its launcher and aliases.
+[ "$SKIP_PI" = true ] || install_pi
 
 say "done."
 say "next steps:"
